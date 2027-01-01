@@ -19,6 +19,14 @@ public class TestMain {
         if (ok) pass++; else fail++;
     }
     public static void main(String[] args) {
+        String token = MainActivity.newToken();
+        checkNum("token length", token.length(), 43, 0);
+        checkNum("off by default", MainActivity.authorized(MainActivity.DEFAULT_ENABLED, token, token) ? 1 : 0, 0, 0);
+        checkNum("valid token", MainActivity.authorized(true, token, token) ? 1 : 0, 1, 0);
+        checkNum("other install", MainActivity.authorized(true, token, MainActivity.newToken()) ? 1 : 0, 0, 0);
+        checkNum("missing token", MainActivity.authorized(true, token, null) ? 1 : 0, 0, 0);
+        checkNum("empty token", MainActivity.authorized(true, "", "") ? 1 : 0, 0, 0);
+        checkNum("missing stored token", MainActivity.authorized(true, null, token) ? 1 : 0, 0, 0);
         check("coords plain", MainActivity.parseOffline("10.762622, 106.660172"), 10.762622, 106.660172, 1e-9);
         check("geo uri", MainActivity.parseOffline("geo:21.028511,105.804817?z=17"), 21.028511, 105.804817, 1e-9);
         check("maps @", MainActivity.parseOffline("https://www.google.com/maps/@10.762622,106.660172,17z"), 10.762622, 106.660172, 1e-9);

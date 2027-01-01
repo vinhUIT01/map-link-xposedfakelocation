@@ -16,6 +16,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -25,6 +26,9 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -35,6 +39,24 @@ public class MainActivity extends Activity {
     private static final String ACTION_SET = TARGET_PKG + ".action.SET_LOCATION";
     private static final String ACTION_STOP = TARGET_PKG + ".action.STOP";
 
+    private static final String EXTRA_TOKEN = "vn.morton.maplink.extra.TOKEN";
+    private static final String ENABLED = "external_enabled";
+    private static final String TOKEN = "external_token";
+    static final boolean DEFAULT_ENABLED = false;
+
+    static String newToken() {
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    static boolean authorized(boolean enabled, String expected, String supplied) {
+        return enabled && expected != null && !expected.isEmpty() && supplied != null
+                && MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
+                        supplied.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private SharedPreferences control;
     private EditText input;
     private TextView status;
     private TextView lastView;
@@ -43,6 +65,7 @@ public class MainActivity extends Activity {
     // ---------- UI phần 1: layout tổng thể ----------
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        control = getSharedPreferences("control", MODE_PRIVATE);
         buildUi();
         handleIntent(getIntent());
     }
@@ -91,7 +114,7 @@ public class MainActivity extends Activity {
         sendBtn.setText("Gửi tọa độ");
         sendBtn.setTextColor(Color.WHITE);
         sendBtn.setBackgroundColor(PRIMARY);
-        sendBtn.setOnClickListener(v -> process(String.valueOf(input.getText())));
+        sendBtn.setOnClickListener(v -> process(String.valueOf(input.getText()), false));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(12);
@@ -122,6 +145,32 @@ public class MainActivity extends Activity {
         lastView.setPadding(0, dp(8), 0, 0);
         root.addView(lastView);
         refreshLast();
+
+        Switch external = new Switch(this);
+        external.setText("External Control (Map Link)");
+        external.setChecked(control.getBoolean(ENABLED, DEFAULT_ENABLED));
+        root.addView(external, lp);
+        Button reveal = new Button(this);
+        reveal.setText("Xem mã truy cập");
+        reveal.setEnabled(external.isChecked());
+        reveal.setOnClickListener(v -> {
+            TextView token = new TextView(this);
+            token.setPadding(pad, pad, pad, pad);
+            token.setTextIsSelectable(true);
+            token.setText(control.getString(TOKEN, ""));
+            new AlertDialog.Builder(this)
+                    .setTitle("Nhấn giữ để sao chép mã bí mật")
+                    .setView(token)
+                    .setPositiveButton("Đóng", null)
+                    .show();
+        });
+        root.addView(reveal, lp);
+        external.setOnCheckedChangeListener((v, enabled) -> {
+            SharedPreferences.Editor edit = control.edit().putBoolean(ENABLED, enabled);
+            if (enabled && !control.contains(TOKEN)) edit.putString(TOKEN, newToken());
+            edit.apply();
+            reveal.setEnabled(enabled);
+        });
 
         setContentView(scroll);
     }
@@ -155,11 +204,16 @@ public class MainActivity extends Activity {
         }
         if (text != null && !text.trim().isEmpty()) {
             input.setText(text);
-            process(text);
+            if (!authorized(control.getBoolean(ENABLED, DEFAULT_ENABLED),
+                    control.getString(TOKEN, null), intent.getStringExtra(EXTRA_TOKEN))) {
+                setStatus("Không tự động gửi. Kiểm tra nội dung rồi nhấn Gửi tọa độ.");
+                return;
+            }
+            process(text, true);
         }
     }
 
-    private void process(String raw) {
+    private void process(String raw, boolean external) {
         if (raw == null || raw.trim().isEmpty()) { setStatus("Chưa có nội dung để xử lý."); return; }
         setLoading(true);
         new Thread(() -> {
@@ -168,8 +222,15 @@ public class MainActivity extends Activity {
                 boolean uncertain = needsConfirm(raw);
                 runOnUiThread(() -> {
                     setLoading(false);
-                    if (uncertain) confirmSend(c[0], c[1]);
-                    else sendLocation(c[0], c[1]);
+                    Runnable send = () -> {
+                        if (external && !control.getBoolean(ENABLED, DEFAULT_ENABLED)) {
+                            setStatus("External Control đã tắt.");
+                            return;
+                        }
+                        sendLocation(c[0], c[1]);
+                    };
+                    if (uncertain) confirmSend(c[0], c[1], send);
+                    else send.run();
                 });
             } catch (Exception e) {
                 String msg = e.getMessage() == null ? "Không xử lý được đầu vào." : e.getMessage();
@@ -216,13 +277,13 @@ public class MainActivity extends Activity {
         return AT_COORD.matcher(raw).find() && !BANG_COORD.matcher(raw).find();
     }
 
-    private void confirmSend(double lat, double lon) {
+    private void confirmSend(double lat, double lon, Runnable send) {
         String msg = String.format(Locale.US,
                 "Tọa độ lấy từ nguồn có thể lệch (tâm khung nhìn hoặc mã cộng rút gọn):\n%.6f, %.6f\nGửi tọa độ này?", lat, lon);
         new AlertDialog.Builder(this)
                 .setTitle("Xác nhận tọa độ")
                 .setMessage(msg)
-                .setPositiveButton("Gửi", (d, w) -> sendLocation(lat, lon))
+                .setPositiveButton("Gửi", (d, w) -> send.run())
                 .setNegativeButton("Hủy", null)
                 .show();
     }
